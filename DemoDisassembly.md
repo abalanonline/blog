@@ -8,22 +8,22 @@ from the MS-DOS era featuring a 3D bouncing yellow duck. The effect itself seems
 but there's something *je ne sais quoi* about the object's bouncing and spinning that is weirdly satisfying,
 and I couldn't reproduce it.
 Which brought me to the idea that I could capture the object's coordinates directly from the running DOS app and then
-replay them in my code. And write a blog article about it, so you can make a reasoning extraction, train models,
+replay them in my code. And write a blog article about it, so you can perform reasoning extraction, train models,
 watch and learn, Netflix and chill, and just have fun.
 
 The 3D object is stored in the file DUCK1.GVO, and I didn't even get a chance to reverse-engineer it because
 the demo's NFO file had a reference to the GFXFX3 Inertia 3D engine, which contained a description
-of the GVO file format. DUCK1.GVO was tiny, with 271 vertices and 537 triangular faces.
+of the GVO file format. The object is tiny, with 271 vertices and 537 triangular faces.
 
 From my humble experience in demo-making, the assembly code was organized into subroutines that were invoked using
 the CALL and RET instructions, and the arguments were passed in registers or pushed onto the stack.
-I will try to capture all the calls and build a hierarchy of them.
+We will try to capture all the calls and build a hierarchy of them.
 
 For running DOS apps, there is a great open source emulator, DOSBox, available both
 in C++ (dosbox-debug) and Java (jDosBox).
 It has a built-in debugger, video capture, and code that we can adjust however we like.
 
-Start with the simple. Instrument jDosBox by adding the static call `CT.call();`
+Start with the simple. Instrument jDosBox by adding a static call `CT.call();`
 to the following instruction handlers:
 
 - jdos.cpu.core_normal.Prefix_none /* CALL Ap */ - CT.call(0x9A); // 0x9A call far
@@ -67,7 +67,6 @@ public static void call(int id) {
 ```
 
 Ip is the IP register (the address) of the subroutine, and the stack value sv contains the IP address of the caller.
-
 We need both because different addresses can call the same subroutine, and the same address
 can call different subroutines through register/memory values.
 
@@ -82,21 +81,16 @@ Bouncing duck part. 220-260 unique calls per second, seems legit.
 ```
 
 Made some verifications to see which values remain the same in each list.
-
 As expected, they are id (the code is static and the opcode remains the same) and cs, so we can drop them.
-
 The stack pointer sp goes up and down a bit.
 
-This is where I lost a few hours trying to understand why the IP addresses in jDosBox and cpp dosbox-debug differ.
-
+This is where I lost a few hours trying to understand why the IP addresses in jDosBox and dosbox-debug differ.
 The reason was the dynamic core, which changes the order of the opcodes and even modifies them.
 This is not suitable for such delicate debugging.
-
 I've added the setting `core=normal` to dosbox.conf and corrected the text above.
 
 Another thing in the instruction flow is interrupts. They can be triggered by devices
 (sound card, timer) and cause subroutines to be called in unpredictable places.
-
 They need to be tracked too, together with the software INT opcode.
 
 - jdos.cpu.core_normal.Prefix_none /* IRET */ - CT.call(0xCF); // 0xCF iret
@@ -144,7 +138,7 @@ Switched to dosbox-debug, set a breakpoint on one of the IRETs, and made a step.
 0257:3D17  E2E5      loop 00003CFE ($-1b)
 ```
 
-Oh, OK, I see what you did there. Unlike a far CALL, INT saves the flags on the stack, and this code
+Oh ok, I see what you did there. Unlike a far CALL, an INT saves the flags on the stack, and this code
 enters the subroutine with PUSHF+CALLF and exits with IRET. I guess we should treat CALLs and INTs
 equally from now on. Some more instrumentation.
 
@@ -231,7 +225,7 @@ ip:0297:472E s:15AC ip:0297:464B s:4742 55
 ip:0247:0BCC s:0309 ip:F000:FEA5 s:0250 2
 ```
 
-Almost good. Now, to organize the data visually, I will connect the edges into a tree.
+Almost good. Now, to organize the data visually, we will connect the edges into a tree.
 Not writing the code here, any chatbot can do it.
 
 ```
@@ -304,20 +298,18 @@ Not writing the code here, any chatbot can do it.
 ```
 
 From this map, the structure of the code is more visible. We are looking for the computation-heavy parts.
-
 The 3D object has 271 vertices and 537 faces, the code should contain something running at a frequency of 15-100 Hz
 and with a ratio matching one of these numbers. And 0237:0EB2 fits perfectly with the ratio 18228/68=268,
 which could be the number of vertices or the visible half of the faces.
 And there is a similar looking 0237:153F next to it,
-both are called by 0237:49DB. Let's start the debugger and look at the code now.
+both are called by **0237:49DB**. Let's start the debugger and look at the code now.
 
 - 0297:3F18 - 11 lines, divides dx:ax by shifting right
 - 0237:79BC - 28 lines, dot product of vectors
 - 0237:78FF - 62 lines, loop over vertices
 - 0237:7741 - 113 lines, loop over vertices
 
-The structure of subroutine **0237:49DB**: it has two nested switches and no loops.
-
+The structure of subroutine 0237:49DB: it has two nested switches and no loops.
 The repeating calls x2, x3, x9 are made one by one in the code.
 
 ```
@@ -370,13 +362,12 @@ to [bp-36] and is then capped between 1 and 3F. Let's cap it at 0F and see the d
 
 The rotation is probably in one of the vertex loops, maybe combined with the projection.
 In 0EB2 there is no loop, and in 153F we are already calculating the dot product.
-
 It must be earlier. Let's skim through the remaining calls.
 
 - 0237:00A4 - 12 lines, 16.16 fixed-point multiply
-- 0237:077A a bunch of x87 floating-point stuff
-- 0237:7C7A fixed-point MULs, no loop
-- 0237:7E1F MULs, no loop
+- 0237:077A - a bunch of x87 floating-point stuff
+- 0237:7C7A - fixed-point MULs, no loop
+- 0237:7E1F - MULs, no loop
 - 0297:3E35 - 25 lines, 32-bit multiply
 - 0237:764A - dot product of 1 vector with 3 others
 - 0297:3E1D - 9 lines, byte array copy
@@ -418,11 +409,11 @@ maybe the rotation is made *after* the draw.
 One more day of hitting the wall.
 
 By the way, there is a useful feature of DOSBox that I didn't know about. Using the `iv` command, one can give a name
-to a memory address. If I find out that ss:[bp-36] is illumination, the command `iv ss:3DC2 lum`
+to a memory address. If one finds out that ss:[bp-36] is illumination, the command `iv ss:3DC2 lum`
 will rename the addresses in the debugger, improving readability. The DOSBox developers didn't make a command
-to reset these aliases, so you have to either write one yourself in debug.cpp or restart DOSBox when needed.
+to reset these aliases, so either write it yourself in debug.cpp or restart DOSBox when needed.
 
-Anyway, the more I look, the more I feel that 0237:49DB is the right subroutine. It contains
+Anyway, the more I look, the more it feels that 0237:49DB is the right subroutine. It contains
 the good vertex/face ratio and the confirmed illumination computation. The light source vector
 for the dot product is located at [[bp-32]*0C+7E], which is DS:88F2+7E for the first (zeroth) light.
 This is the code, 88F2 is the data structure, and 8886 is something else.
@@ -437,11 +428,9 @@ This is the code, 88F2 is the data structure, and 8886 is something else.
 0207:09F8  9ADB493702          call 0237:49DB
 ```
 
-What if I disable the call?
+What if we disable the call?
 
-`sm 0207:09F8 90 90 90 90 90`
-
-The duck disappeared, leaving only the shadow.
+`sm 0207:09F8 90 90 90 90 90` - the duck disappeared, leaving only the shadow.
 
 Now this explains a lot at once: how the shadow is made, why there are two calls to 0237:49DB,
 and why the 137 calls are split into 68+69 across different branches. Eventually, the second call has a similar
@@ -452,8 +441,8 @@ But let's first take a quick look at the Inertia engine docs, maybe there are so
 
 And this was a good idea because both structures were perfectly documented.
 But the structure in the docs differed from the demo, and it still required some manual verification.
-
-For example, in the demo, the number of lights is a word right after WinMaxY, but there is no light count in the docs.
+For example, in the demo, the number of lights is a word right after ViewObject.WinMaxY,
+but there is no light count in the docs.
 
 ```
 DS:8886: VectorObject
@@ -483,8 +472,8 @@ DS:8886: VectorObject
 
 What about the ViewObject? The address of the light sources is calculated right before
 the dot product, and it is [[bp-32]*0C+7E].
-The matrix is calculated somewhere nearby, I forgot the exact place, but wrote down the offset,
-which is 0xDE. And if we can trust the docs, there is no other data between the lights and the view matrix,
+The matrix is calculated somewhere nearby, I forgot the exact place, but wrote down its offset 0xDE.
+And if we can trust the docs, there is no other data between the lights and the view matrix,
 which gives us an (0xDE-0x7E)/0x0C=8 light limit.
 
 ```
@@ -495,7 +484,7 @@ DE 4*12 Camera
 
 We need to save the view matrix, the lights, and the matrix for the object.
 
-The view matrix often looks like 65536,0,0,0,65536,0,0,0,65536, which makes me think that it is
+The view matrix often looks like 0x10000,0,0,0,0x10000,0,0,0,0x10000, which makes me think that it is
 a 3x3 identity matrix with 16.16 fixed-point values, and the last three integers is a translation column,
 together giving us the homogeneous transformation matrix widely used in 3D algebra.
 
@@ -514,7 +503,6 @@ int physAddr(int selector, int offset) {
   if (!CPU.cpu.gdt.GetDescriptor(selector, descriptor)) throw new InternalError();
   return descriptor.GetBase() + offset;
 }
-@Override
 public void save(int id) {
   int cs = CPU_Regs.reg_csVal.word();
   int ip = CPU_Regs.reg_ip();
@@ -533,10 +521,10 @@ public void save(int id) {
   int x = Memory.mem_readd(obj + 0x59);
   int y = Memory.mem_readd(obj + 0x5D);
   int z = Memory.mem_readd(obj + 0x61);
-  int ax = Memory.mem_readw(obj + 0x2F);
-  int ay = Memory.mem_readw(obj + 0x31);
-  int az = Memory.mem_readw(obj + 0x33);
-  stringBuilder.append("," + x + "," + y + "," + z + "," + ax + "," + ay + "," + az);
+  int a1 = Memory.mem_readw(obj + 0x2F);
+  int a2 = Memory.mem_readw(obj + 0x31);
+  int a3 = Memory.mem_readw(obj + 0x33);
+  stringBuilder.append("," + x + "," + y + "," + z + "," + a1 + "," + a2 + "," + a3);
   // 0x7E 8 lights 24 ints, 0xDE 3x4 matrix 12 ints
   for (int i = 0; i < 36; i++) stringBuilder.append(',').append(Memory.mem_readd(view + 0x7E + i * 4));
   stringBuilder.append("\n");
@@ -548,16 +536,15 @@ Ta-da! The motion is captured. What is left is just to read it properly.
 - X is slowly increasing as the object moves from left to right, and X is the same everywhere,
 in all the engines that I know, X is right.
 - Y is making sharp bursts as the object jumps, the system is Y-up.
-- Z is always positive, slowly decreasing and then increasing again. The object comes closer and then moves farther away,
-the system is left handed.
+- Z is always positive, slowly decreasing and then increasing again. The object comes closer
+and then moves farther away, the system is left handed.
 
 The three rotations can be applied to any axis, in any order, and in opposite directions, giving
 hundreds of possible combinations. It can be narrowed down by finding the period of fast rotation in one
 direction and aligning the code with and the captured video.
 
-Scratch that. I lost hours aligning rotations, but then I just set a breakpoint, set the 90-degree
+Scratch that. I lost time and failed to align the rotations, but then I just set a breakpoint, set the 90-degree
 values for each of the angles, and watched which direction the object rotated. Done in 20 minutes.
-
 And *probably* the movements are a bit random, so the images from the screen and the coordinates must
 be captured in the same run.
 
@@ -568,6 +555,37 @@ A little tweaking of the focal length and colors, and look at this.
 
 So this is how we did hacking in the 90s. And if you hacked differently, please share
 your wisdom in the comments below.
+
+**Retrospective** maybe? The right and wrong assumptions that led to the result.
+- Assuming that the code was organized into subroutines - right, backed by experience.
+- Instrumenting the code to capture call addresses and counts - right.
+- The DOSBox dynamic core configuration issue - unexpected, solved correctly.
+- Logging interrupts - wrong, the rendering was performed in the main execution flow.
+- Trying to match interrupts - wrong, for the same reason.
+
+The best way to deal with interrupts would probably have been to stop logging everything from the moment
+an interrupt was entered until the first IRET instruction.
+
+- Building the call tree - partially wrong. It contained connections that didn't actually exist.
+However, the rendering part used conventional calls and was reconstructed correctly, which pointed
+in the right direction for the next steps.
+- Finding the dot product subroutine - the best insight. It gave a confirmed address of the illumination code.
+- Searching for the vertex loop responsible for rotation - very wrong. The rotation was in plain sight
+from the very beginning, in `0237:7741`.
+
+But I rejected it because the processing was conditional on the `VectorObject[04]` list of boolean flags.
+Some vertices were skipped (performance hack?), and I assumed that rotation must affect all vertices - wrong.
+
+Another assumption was that vertex rotation must happen before illumination.
+Wrong again: in the demo, the order was the opposite.
+
+Then I started looking for rotation after rendering. That was an overshot. It was in the rendering routine.
+
+- Dropping the search and returning to the ground facts - right.
+- Disabling the rendering subroutine to see its impact - right.
+
+And after discovering the documented data structures at the correct entry points,
+there was hardly any challenge left.
 
 It took awfully long. Writing down every little step took hours, instead of quickly trying things out
 in five minutes, discarding the mistakes, and moving on. Hope it was worth it.
